@@ -499,6 +499,34 @@ the package sticks at `Status: Servicing`. In that state the AUMID still resolve
 yields **zero processes** - exactly the user's "crash on launch". It cannot be fixed with `sc` (see
 below) and needs a **reboot**, which finalizes the pending delete.
 
+**"I rebooted, but the version never changes" - check whether you actually rebooted.** On Windows 11
+*fast startup* (`HiberbootEnabled = 1`) makes "shutdown + power on" a hibernate resume: the kernel,
+the service table and the pending delete all survive, so the update stays blocked no matter how many
+times the user "restarts". Two facts expose it immediately:
+
+- `(Get-CimInstance Win32_OperatingSystem).LastBootUpTime` is days old, and
+- the service registry key has `DeleteFlag = 1` while `sc delete` returns `1072` (already marked for
+  deletion) - even from an elevated prompt. That is the marker that has to be cleared by a real boot.
+
+Check `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power\HiberbootEnabled`; disable it
+(admin) so that a plain shutdown also clears the pending delete:
+
+```powershell
+reg add "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power" /v HiberbootEnabled /t REG_DWORD /d 0 /f
+```
+
+Then a **true** restart (`Restart-Computer` or Start > Power > Restart; with fast startup off, shutdown
+also works). After it, expect the staged version to become active and the service to return to
+`AUTO_START` / `Running`. A staged package directory under
+`C:\Program Files\WindowsApps\OpenAI.Codex_<newversion>_...` proves the download did succeed - the
+failure is registration, not the Store.
+
+Before blaming the service, also make sure nothing from the old package is still running: leftover
+`extension-host.exe` / `codex-chrome-native-host.exe` children (spawned by the Chrome extension
+native-messaging host) keep the old package in use and produce `0x80073D02` ("file in use") on
+`Add-AppxPackage -Register`. Kill `ChatGPT`, `codex`, `extension-host` and those `cmd.exe` wrappers,
+then retry. But with `DeleteFlag = 1` you will still land on `0x80070430` until the real reboot.
+
 ### 6.3 Profile-error dialog
 
 A native `#32770` window titled `发生个人资料错误`, body `系统无法读取您的偏好设置。某些功能可能无法使用，并且对偏好设置所做的更改不会保存。`,
