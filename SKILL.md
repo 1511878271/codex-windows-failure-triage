@@ -444,14 +444,19 @@ counting PE resources (`RT_ICON` = 8, `RT_GROUP_ICON` = 1) rather than by eye.
 
 ## Step 6 - Desktop-app layer: blank window, update loop, profile dialog
 
-The desktop app is a packaged Electron app and fails quite differently from the CLI. Its real
-profile is **virtualized**:
+The desktop app is a packaged Electron app and fails quite differently from the CLI. **Do not
+assume the profile is virtualized** - ask the running process:
 
-```
-%LOCALAPPDATA%\Packages\OpenAI.Codex_<publisherId>\LocalCache\Roaming\Codex\web\Codex
+```powershell
+Get-CimInstance Win32_Process -Filter "Name='ChatGPT.exe'" |
+  Where-Object { $_.CommandLine -match '--user-data-dir=' } |
+  Select-Object -First 1 | ForEach-Object { $_.CommandLine -replace '.*--user-data-dir=(\S+).*','$1' }
 ```
 
-not `%APPDATA%\Codex`, which does not exist. App logs live under
+The 26.1212 build prints `C:\Users\<you>\AppData\Roaming\Codex\web\Codex`; its manifest declares
+`<desktop6:FileSystemWriteVirtualization>disabled</desktop6:FileSystemWriteVirtualization>`, so
+`...\LocalCache\Roaming\Codex\web\Codex` is a **stale decoy** that nothing writes to. Older builds
+did use the `LocalCache` path. Check before editing either. App logs live under
 `...\LocalCache\Local\Codex\Logs\<year>\<month>\<day>\`.
 
 Classify the report before touching anything:
@@ -496,10 +501,29 @@ below) and needs a **reboot**, which finalizes the pending delete.
 
 ### 6.3 Profile-error dialog
 
-A dialog reading "个人资料错误 / 系统无法读取您的偏好设置..." is Chromium's profile-error dialog. Before
-assuming corruption, actually parse the files - in one observed case all seven `Preferences` /
-`Local State` / `Secure Preferences` files were valid JSON, every ACL granted the user full control,
-and the dialog was not logged at all. Report it as unreproduced rather than inventing a cause.
+A native `#32770` window titled `发生个人资料错误`, body `系统无法读取您的偏好设置。某些功能可能无法使用，并且对偏好设置所做的更改不会保存。`,
+single `确定` button. Chromium raises it at startup, and it **blocks the main window** until
+dismissed (`MainWindowTitle` becomes the dialog title; `Responding=True`). The strings come from
+`app\locales\zh-CN.pak`, not from app code, and **nothing about it is logged** - grepping app logs
+or Sentry for "profile error" finds nothing.
+
+Observed on 2026-12-24 with desktop 26.1212.5555.0: the dialog appeared ~11 s after every AUMID
+launch and stayed. All 43 JSON files in the profile parsed cleanly, every ACL granted write, no
+crash dump, no `Application Error` event. So **valid JSON does not rule this out** - the old
+"unreproduced" note was wrong.
+
+Fix (verified: 3 consecutive launches clean): the **stale `LocalCache\Roaming\Codex\web` profile**
+triggers it even though the app reads the real `%APPDATA%\Codex\web\Codex`. Rename the stale one
+out of the way while the app is closed:
+
+```powershell
+$web = "$env:LOCALAPPDATA\Packages\OpenAI.Codex_2p2nqsd0c76g0\LocalCache\Roaming\Codex\web"
+Move-Item "$web\Codex" "$web\Codex.old-$(Get-Date -Format yyyyMMdd)"
+```
+
+The app does not recreate it. Keep the backup - renaming only `codex-browser-app` inside the stale
+profile does **not** help. Then confirm: no `#32770` window, main window titled `ChatGPT`, and the
+log line `[chatgpt-account-lookup] ... authenticatedAccountPresent=true` plus `app routes mounted`.
 
 ### The packaged service is not yours to configure
 

@@ -9,7 +9,8 @@ Identity you will need:
 package name      : OpenAI.Codex
 package family    : OpenAI.Codex_2p2nqsd0c76g0        (no version inside — stable across updates)
 AUMID             : OpenAI.Codex_2p2nqsd0c76g0!App
-profile (real)    : %LOCALAPPDATA%\Packages\<PFN>\LocalCache\Roaming\Codex\web\Codex
+profile (26.1212) : %APPDATA%\Codex\web\Codex          <- check --user-data-dir of the running process
+profile (older)   : %LOCALAPPDATA%\Packages\<PFN>\LocalCache\Roaming\Codex\web\Codex   (stale since manifest disabled FS virtualization)
 app logs          : %LOCALAPPDATA%\Packages\<PFN>\LocalCache\Local\Codex\Logs\<yyyy>\<MM>\<dd>\
 ```
 
