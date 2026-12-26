@@ -265,6 +265,95 @@ registry, unlike a child of your shell):
 explorer.exe -> dump-env.cmd -> set | findstr /i proxy
 ```
 
-Expect exactly one case per variable. If Codex still needs an explicit proxy, prefer the same case
-the rest of the environment uses, and remember `NO_PROXY` must include `127.0.0.1`/`localhost` so the
-`http://127.0.0.1:1455/auth/callback` OAuth callback is never routed through the proxy.
+  Expect exactly one case per variable. If Codex still needs an explicit proxy, prefer the same case
+  the rest of the environment uses, and remember `NO_PROXY` must include `127.0.0.1`/`localhost` so the
+  `http://127.0.0.1:1455/auth/callback` OAuth callback is never routed through the proxy.
+
+---
+
+## 6. Profile-error dialog after every Store update
+
+### Symptom
+
+At startup a native `#32770` dialog titled `发生个人资料错误` with body
+`系统无法读取您的偏好设置。某些功能可能无法使用，并且对偏好设置所做的更改不会保存。` and a single
+`确定` button. It blocks the main window. `occurs on every launch after an update`, not necessarily on
+every launch forever.
+
+### Root cause (openai/codex#58021)
+
+The Chromium built-in PDF viewer component extension `mhjfbmdgcfjbbpaeojofohoefgiehjai` (location 5)
+is stored under `extensions.settings.<id>.path` in `Secure Preferences` as an **absolute path into the
+previous version's install directory**:
+
+```
+C:\Program Files\WindowsApps\OpenAI.Codex_<oldversion>_x64__2p2nqsd0c76g0\app\resources\pdf
+```
+
+`app\resources\pdf` never exists on disk (the PDF viewer is a resource inside `chrome.dll`), and a
+Store/MSIX update deletes the old version directory. The stale path and its `protection.macs` entry
+survive in `Secure Preferences`, so the protected-preferences check fails and Chromium calls
+`ShowProfileErrorDialog`. JSON parses fine, ACLs are fine, and nothing is logged by the app/Sentry,
+which is why it looks like a phantom bug.
+
+### Fix
+
+Close Codex (`ChatGPT.exe`, `codex.exe`, `extension-host.exe`) and delete only the stale
+`Secure Preferences` files; Chromium recreates them pointing at the current version. Back them up
+first. Do not delete `Preferences`, `Local State`, `Local Storage` or `Session Storage`.
+
+```
+%APPDATA%\Codex\web\Codex\Default\Secure Preferences
+%APPDATA%\Codex\web\Codex\Default\Partitions\codex-browser-app\Secure Preferences
+%APPDATA%\Codex\web\Codex\codex-browser-app\Secure Preferences   (may not exist)
+```
+
+`scripts\fix-profile-error.ps1` automates the backup + check + removal (`-CloseApp` closes Codex).
+Verify after relaunch: no `#32770` window, main window titled `ChatGPT`, and the new `Secure
+Preferences` `extensions.settings.mhjfbmdgcfjbbpaeojofohoefgiehjai.path` names the current version.
+
+**It returns after the next Store update**, because the same stale-path registration happens again.
+Re-run the script after each update until OpenAI ships the `ComponentLoader::LoadAll` fix.
+
+Note: on some builds the profile is under the MSIX virtualized `%LOCALAPPDATA%\Packages\OpenAI.Codex_...\LocalCache\Roaming\Codex\web\Codex`
+(older builds), and on 26.1212/26.1218 the running process's `--user-data-dir` is the real
+`%APPDATA%\Codex\web\Codex` because the manifest disables filesystem write virtualization. Always
+check `--user-data-dir` of `ChatGPT.exe`; the script scans both locations if present.
+
+---
+
+## 7. Skydive does not open ("Native app is unavailable", TimeoutError)
+
+Skydive is a native companion shipped at `app\resources\skydive\Skydive.exe` (UIAccess WinUI app).
+It has its own manifest application entry `OpenAI.Codex_2p2nqsd0c76g0!Skydive` which launches
+`ChatGPT.exe --open-skydive` (when running, this opens the Skydive surface), and an execution alias
+`openai-skydive-taskbar.exe` in `%LOCALAPPDATA%\Microsoft\WindowsApps` pointing at `Skydive.exe`.
+
+Symptoms seen in desktop logs:
+
+```
+[native-app] Native app is unavailable errorCode=23 ... TimeoutError ... name=Skydive
+[native-app] Failed to update the Skydive Start shortcut ... 另一个程序正在使用此文件 / file in use
+```
+
+With successful launch the log line is:
+
+```
+info [native-app] Native app started mode=open name=Skydive pid=<pid>
+```
+
+and the process list shows `Skydive.exe` with window `Set Up Skydive` on first run.
+
+In the 2026-12-26 case, Skydive timeouts coincided with a network outage (`workspace routing
+discovery timed out`, `Workspace routing is unavailable`, `Statsig client initialization failed ...
+route-aware request timed out`); after the proxy recovered and the app was restarted, triggering
+Skydive created `Skydive.exe` and `Native app started` appeared. Always check the network and the
+Statsig/account state first (`curl https://chatgpt.com/cdn-cgi/trace` several times, check proxy
+state, expiry of the token). Do not assume the Skydive binary is broken just because a direct
+`Skydive.exe` start exits with code 1 - it is normally started by the host with a named pipe
+handshake (`\\.\pipe\codex-skydive-<id>`).
+
+Related known bugs: if the Store package lives on a non-system volume, Skydive fails with
+`Unexpected Skydive process.` because `QueryFullProcessImageNameW` returns the D: path while the
+host expects the C: junction path (community workaround: rewrite the user AppExecLink alias target to
+the real package path and set `EnableSecureUIAPaths=0`; not applicable when the package is on C:).

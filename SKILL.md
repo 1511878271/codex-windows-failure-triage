@@ -535,23 +535,44 @@ dismissed (`MainWindowTitle` becomes the dialog title; `Responding=True`). The s
 `app\locales\zh-CN.pak`, not from app code, and **nothing about it is logged** - grepping app logs
 or Sentry for "profile error" finds nothing.
 
-Observed on 2026-12-24 with desktop 26.1212.5555.0: the dialog appeared ~11 s after every AUMID
-launch and stayed. All 43 JSON files in the profile parsed cleanly, every ACL granted write, no
-crash dump, no `Application Error` event. So **valid JSON does not rule this out** - the old
-"unreproduced" note was wrong.
+**Root cause (openai/codex#58021, reproduced 2026-12-26 on 26.1218.6710.0):** the built-in Chromium
+PDF viewer component extension `mhjfbmdgcfjbbpaeojofohoefgiehjai` is recorded in `Secure Preferences`
+with an absolute `path` under the **previous version's** install directory:
 
-Fix (verified: 3 consecutive launches clean): the **stale `LocalCache\Roaming\Codex\web` profile**
-triggers it even though the app reads the real `%APPDATA%\Codex\web\Codex`. Rename the stale one
-out of the way while the app is closed:
-
-```powershell
-$web = "$env:LOCALAPPDATA\Packages\OpenAI.Codex_2p2nqsd0c76g0\LocalCache\Roaming\Codex\web"
-Move-Item "$web\Codex" "$web\Codex.old-$(Get-Date -Format yyyyMMdd)"
+```
+extensions.settings.mhjfbmdgcfjbbpaeojofohoefgiehjai.path
+  = C:\Program Files\WindowsApps\OpenAI.Codex_<oldversion>_x64__2p2nqsd0c76g0\app\resources\pdf
 ```
 
-The app does not recreate it. Keep the backup - renaming only `codex-browser-app` inside the stale
-profile does **not** help. Then confirm: no `#32770` window, main window titled `ChatGPT`, and the
-log line `[chatgpt-account-lookup] ... authenticatedAccountPresent=true` plus `app routes mounted`.
+(`app\resources\pdf` does not ship on disk; it is a bundled resource inside `chrome.dll`.) A Store
+update removes the old versioned directory, but the stale path and its `protection.macs` hash survive
+verbatim in `Secure Preferences`, so the protected-preferences check fails on the next launch and
+Chromium shows the dialog. It commonly appears on the first launches after an update and may persist.
+All JSON still parses, ACLs are fine, no crash dump - **do not conclude the profile is healthy from
+that**; this dialog is about the stale install path, not corrupt JSON.
+
+Confirm:
+
+```powershell
+$profile = "$env:APPDATA\Codex\web\Codex"
+Get-ChildItem -LiteralPath $profile -Recurse -Force -File -Filter 'Secure Preferences' |
+  ForEach-Object { Select-String -Path $_.FullName -Pattern 'OpenAI\.Codex_[0-9.]+_x64' }
+```
+
+If the captured version is not the currently installed one, fix it by **deleting only the stale
+`Secure Preferences` files** while the app is closed (back them up first). Do NOT delete
+`Preferences` / `Local State` / `Local Storage` - those hold user state. Chromium regenerates
+`Secure Preferences` pointing at the current version, and the dialog stops. Also check
+`Default\Partitions\codex-browser-app\Secure Preferences` and `codex-browser-app\Secure Preferences`,
+not just `Default\Secure Preferences`.
+
+```powershell
+# use scripts/fix-profile-error.ps1 (backs up + removes only stale Secure Preferences)
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\fix-profile-error.ps1 -CloseApp
+```
+
+**It returns after the next Store update** - re-run the script after every update. This is a bug in
+the signed app, not a user setting.
 
 ### The packaged service is not yours to configure
 
